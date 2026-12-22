@@ -981,7 +981,7 @@ func (o *modelOrderer) parse(value interface{}, addToList bool) {
 	o.parsedSchemas[dep.Schema] = true
 
 	var related []interface{}
-	if !o.db.IgnoreRelationshipsWhenMigrating {
+	if o.autoAdd && !o.db.IgnoreRelationshipsWhenMigrating {
 		dep.depends, related = parseRelations(dep.Schema)
 	}
 
@@ -997,7 +997,7 @@ func (o *modelOrderer) parse(value interface{}, addToList bool) {
 }
 
 // parseRelations returns the schemas that s has foreign keys to, and new values of the models that its many to many
-// relations bring along: the join tables, and the related models that also have a foreign key to s.
+// relations bring along: join tables and models that reference s or have disabled constraints.
 func parseRelations(s *schema.Schema) (depends []*schema.Schema, related []interface{}) {
 	var many2many []*schema.Relationship
 	beDependedOn := map[*schema.Schema]bool{}
@@ -1012,7 +1012,6 @@ func parseRelations(s *schema.Schema) (depends []*schema.Schema, related []inter
 		if rel.Type == schema.HasOne || rel.Type == schema.HasMany {
 			beDependedOn[rel.FieldSchema] = true
 		}
-
 		if rel.JoinTable != nil {
 			many2many = append(many2many, rel)
 		}
@@ -1023,9 +1022,10 @@ func parseRelations(s *schema.Schema) (depends []*schema.Schema, related []inter
 
 func many2ManyModels(rels []*schema.Relationship, beDependedOn map[*schema.Schema]bool) (models []interface{}) {
 	for _, rel := range rels {
-		if beDependedOn[rel.FieldSchema] {
+		if beDependedOn[rel.FieldSchema] || rel.Field.TagSettings["CONSTRAINT"] == "-" {
 			models = append(models, reflect.New(rel.FieldSchema.ModelType).Interface())
 		}
+
 		models = append(models, reflect.New(rel.JoinTable.ModelType).Interface())
 	}
 	return models

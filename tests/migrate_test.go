@@ -2208,3 +2208,199 @@ func TestAutoMigrateDecimal(t *testing.T) {
 		decimalColumnsTest[MigrateDecimalColumn, MigrateDecimalColumn2](t, expectedSql)
 	}
 }
+
+func TestAutoMigrateMany2ManyWithoutConstraints(t *testing.T) {
+	type MigrationLanguage struct {
+		ID uint
+	}
+
+	type MigrationUser struct {
+		ID        uint
+		Languages []MigrationLanguage `gorm:"many2many:migration_user_languages;constraint:-"`
+	}
+
+	m := DB.Migrator()
+
+	dropTables := func() {
+		t.Helper()
+
+		if err := m.DropTable(
+			"migration_user_languages",
+			"migration_users",
+			"migration_languages",
+		); err != nil {
+			t.Fatalf("drop test tables: %v", err)
+		}
+	}
+
+	dropTables()
+	t.Cleanup(dropTables)
+
+	if err := DB.AutoMigrate(&MigrationUser{}); err != nil {
+		t.Fatalf("auto migrate: %v", err)
+	}
+
+	for _, table := range []string{
+		"migration_users",
+		"migration_user_languages",
+		"migration_languages",
+	} {
+		if !m.HasTable(table) {
+			t.Fatalf("AutoMigrate did not create %s", table)
+		}
+	}
+}
+
+func createExplicitTables(t *testing.T, models ...any) {
+	t.Helper()
+
+	m := DB.Migrator()
+
+	for _, model := range models {
+		if err := m.CreateTable(model); err != nil {
+			t.Fatalf("create %T: %v", model, err)
+		}
+
+		if !m.HasTable(model) {
+			t.Fatalf("missing %T before DropTable", model)
+		}
+	}
+}
+
+func TestMany2ManyExplicitTables(t *testing.T) {
+	type ExplicitLanguage struct {
+		ID uint
+	}
+
+	type ExplicitUser struct {
+		ID        uint
+		Languages []ExplicitLanguage `gorm:"many2many:explicit_user_languages;constraint:-"`
+	}
+
+	m := DB.Migrator()
+
+	reset := func(t *testing.T) {
+		t.Helper()
+
+		drop := func() {
+			t.Helper()
+
+			if err := m.DropTable(
+				"explicit_user_languages",
+				"explicit_users",
+				"explicit_languages",
+			); err != nil {
+				t.Fatalf("clean up tables: %v", err)
+			}
+		}
+
+		drop()
+		t.Cleanup(drop)
+	}
+
+	t.Run("CreateTable", func(t *testing.T) {
+		reset(t)
+
+		user, language := &ExplicitUser{}, &ExplicitLanguage{}
+
+		if err := m.CreateTable(user, language); err != nil {
+			t.Fatal(err)
+		}
+
+		if !m.HasTable(user) {
+			t.Error("CreateTable skipped explicit_users")
+		}
+
+		if !m.HasTable(language) {
+			t.Error("CreateTable skipped explicit_languages")
+		}
+
+		if m.HasTable("explicit_user_languages") {
+			t.Error("CreateTable created an unrequested join table")
+		}
+	})
+
+	t.Run("DropTable", func(t *testing.T) {
+		reset(t)
+
+		user, language := &ExplicitUser{}, &ExplicitLanguage{}
+
+		// Create each table separately to isolate DropTable.
+		createExplicitTables(t, user, language)
+
+		if err := m.DropTable(user, language); err != nil {
+			t.Fatal(err)
+		}
+
+		if m.HasTable(user) {
+			t.Error("DropTable left explicit_users behind")
+		}
+
+		if m.HasTable(language) {
+			t.Error("DropTable left explicit_languages behind")
+		}
+	})
+}
+
+func TestAutoMigrateNestedMany2Many(t *testing.T) {
+	type NestedLanguage struct {
+		ID uint
+	}
+
+	type NestedUser struct {
+		ID        uint
+		Languages []NestedLanguage `gorm:"many2many:nested_user_languages"`
+	}
+
+	type NestedDept struct {
+		ID    uint
+		Users []NestedUser `gorm:"many2many:nested_dept_users"`
+	}
+
+	m := DB.Migrator()
+
+	dropTables := func() {
+		t.Helper()
+
+		// Drop join tables first because both reference nested_users.
+		for _, table := range []string{
+			"nested_dept_users",
+			"nested_user_languages",
+			"nested_depts",
+			"nested_users",
+			"nested_languages",
+		} {
+			if err := m.DropTable(table); err != nil {
+				t.Fatalf("drop %s: %v", table, err)
+			}
+		}
+	}
+
+	dropTables()
+	t.Cleanup(dropTables)
+
+	// Preserve the existing migration scope when both
+	// relationships use default constraints.
+	if err := DB.AutoMigrate(&NestedDept{}); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+
+	for _, table := range []string{
+		"nested_depts",
+		"nested_users",
+		"nested_dept_users",
+	} {
+		if !m.HasTable(table) {
+			t.Errorf("AutoMigrate did not create %s", table)
+		}
+	}
+
+	for _, table := range []string{
+		"nested_languages",
+		"nested_user_languages",
+	} {
+		if m.HasTable(table) {
+			t.Errorf("AutoMigrate unexpectedly created %s", table)
+		}
+	}
+}
