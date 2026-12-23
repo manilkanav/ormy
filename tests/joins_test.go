@@ -1,6 +1,7 @@
 package tests_test
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -131,6 +132,237 @@ func TestJoinOn(t *testing.T) {
 		t.Fatalf("Failed to load with joins on, got error: %v", err)
 	}
 	AssertEqual(t, user2.NamedPet.Name, "joins-on_pet_2")
+}
+
+func TestJoinWithScopes(t *testing.T) {
+	users := []User{
+		{Name: "scope_user_1", Company: Company{Name: "scope_company_x"}},
+		{Name: "scope_user_2", Company: Company{Name: "scope_company_y"}},
+	}
+
+	if err := DB.Create(&users).Error; err != nil {
+		t.Fatalf("create users: %v", err)
+	}
+
+	userIDs := []uint{users[0].ID, users[1].ID}
+
+	onlyX := func(db *ormy.DB) *ormy.DB {
+		return db.Where(&Company{Name: users[0].Company.Name})
+	}
+
+	cases := []struct {
+		name  string
+		scope func(*ormy.DB) *ormy.DB
+		left  bool
+	}{
+		{
+			name:  "InnerJoin",
+			scope: onlyX,
+		},
+		{
+			name:  "LeftJoin",
+			scope: onlyX,
+			left:  true,
+		},
+		{
+			name: "NestedScope",
+			scope: func(db *ormy.DB) *ormy.DB {
+				return db.Scopes(onlyX)
+			},
+		},
+		{
+			name: "NewSession",
+			scope: func(db *ormy.DB) *ormy.DB {
+				return onlyX(db.Session(&ormy.Session{}))
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			query := DB.Where("users.id IN ?", userIDs).
+				Order("users.id")
+
+			onQuery := DB.Scopes(tc.scope)
+
+			if tc.left {
+				query = query.Joins("Company", onQuery)
+			} else {
+				query = query.InnerJoins("Company", onQuery)
+			}
+
+			var results []User
+
+			if err := query.Find(&results).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			expected := 1
+			if tc.left {
+				expected = 2
+			}
+
+			if len(results) != expected {
+				t.Fatalf("expected %d users, got %d", expected, len(results))
+			}
+
+			AssertEqual(t, results[0].ID, users[0].ID)
+			AssertEqual(t, results[0].Company.ID, users[0].Company.ID)
+
+			if tc.left {
+				AssertEqual(t, results[1].ID, users[1].ID)
+				AssertEqual(t, results[1].Company.ID, 0)
+			}
+		})
+	}
+}
+
+func TestJoinScopeFields(t *testing.T) {
+	user := User{
+		Name:    "scope_fields_user",
+		Company: Company{Name: "scope_fields_company"},
+	}
+
+	if err := DB.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name  string
+		scope func(*ormy.DB) *ormy.DB
+	}{
+		{
+			name: "Select",
+			scope: func(db *ormy.DB) *ormy.DB {
+				return db.Select("ID")
+			},
+		},
+		{
+			name: "Omit",
+			scope: func(db *ormy.DB) *ormy.DB {
+				return db.Omit("Name")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var result User
+
+			err := DB.Joins("Company", DB.Scopes(tc.scope)).
+				First(&result, user.ID).Error
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			AssertEqual(t, result.Company.ID, user.Company.ID)
+			AssertEqual(t, result.Company.Name, "")
+		})
+	}
+}
+
+func TestJoinScopeError(t *testing.T) {
+	scopeErr := errors.New("join scope failed")
+
+	onQuery := DB.Scopes(func(db *ormy.DB) *ormy.DB {
+		_ = db.AddError(scopeErr)
+		return db
+	})
+
+	var users []User
+
+	result := DB.Joins("Company", onQuery).Find(&users)
+
+	if len(users) != 0 {
+		t.Errorf("expected no users, got %d", len(users))
+	}
+
+	if !errors.Is(result.Error, scopeErr) {
+		t.Fatalf("expected scope error %v, got %v", scopeErr, result.Error)
+	}
+
+	if result.RowsAffected != 0 {
+		t.Errorf("expected no rows affected, got %d", result.RowsAffected)
+	}
+}
+
+func TestJoinScopeReuse(t *testing.T) {
+	users := []User{
+		{Name: "reuse_scope_1", Company: Company{Name: "reuse_company_x"}},
+		{Name: "reuse_scope_2", Company: Company{Name: "reuse_company_y"}},
+	}
+
+	if err := DB.Create(&users).Error; err != nil {
+		t.Fatalf("create users: %v", err)
+	}
+
+	companyName := users[0].Company.Name
+
+	onQuery := DB.Scopes(func(db *ormy.DB) *ormy.DB {
+		return db.Where(&Company{Name: companyName})
+	}).Session(&ormy.Session{})
+
+	for _, user := range users {
+		companyName = user.Company.Name
+
+		var results []User
+
+		err := DB.InnerJoins("Company", onQuery).
+			Where("users.id IN ?", []uint{users[0].ID, users[1].ID}).
+			Find(&results).Error
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(results) != 1 || results[0].ID != user.ID {
+			t.Fatalf("expected only user %d, got %+v", user.ID, results)
+		}
+	}
+}
+
+func TestJoinScopedSubquery(t *testing.T) {
+	users := []User{
+		{Name: "subquery_user_1", Company: Company{Name: "subquery_company_x"}},
+		{Name: "subquery_user_2", Company: Company{Name: "subquery_company_y"}},
+	}
+
+	if err := DB.Create(&users).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	companyName := users[0].Company.Name
+
+	subquery := DB.Model(&Company{}).
+		Select("id").
+		Scopes(func(db *ormy.DB) *ormy.DB {
+			return db.Session(&ormy.Session{}).
+				Where(&Company{Name: companyName})
+		}).
+		Session(&ormy.Session{})
+
+	for _, user := range users {
+		companyName = user.Company.Name
+
+		var results []User
+
+		err := DB.Joins(
+			"JOIN (?) AS company ON company.id = users.company_id",
+			subquery,
+		).Where("users.id IN ?", []uint{users[0].ID, users[1].ID}).
+			Find(&results).Error
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(results) != 1 {
+			t.Fatalf("expected 1 user, got %d", len(results))
+		}
+
+		AssertEqual(t, results[0].ID, user.ID)
+	}
 }
 
 func TestJoinsWithSelect(t *testing.T) {
