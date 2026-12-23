@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -387,6 +388,62 @@ func TestCreateInvalidSlice(t *testing.T) {
 	if err := DB.Create(&users).Error; !errors.Is(err, ormy.ErrInvalidData) {
 		t.Errorf("should returns error invalid data when creating from slice that contains invalid data")
 	}
+}
+
+func TestCreateInvalidAssociationSlice(t *testing.T) {
+	t.Run("HasMany", func(t *testing.T) {
+		err := DB.Create(&User{
+			Pets: []*Pet{nil},
+		}).Error
+
+		if !errors.Is(err, ormy.ErrInvalidData) {
+			t.Fatalf("expected ErrInvalidData, got %v", err)
+		}
+	})
+
+	t.Run("Many2Many", func(t *testing.T) {
+		err := DB.Create(&User{
+			Friends: []*User{nil},
+		}).Error
+
+		if !errors.Is(err, ormy.ErrInvalidData) {
+			t.Fatalf("expected ErrInvalidData, got %v", err)
+		}
+	})
+
+	t.Run("HasManyMixed", func(t *testing.T) {
+		err := DB.Create(&User{
+			Pets: []*Pet{
+				{Name: "valid_pet"},
+				nil,
+			},
+		}).Error
+
+		if !errors.Is(err, ormy.ErrInvalidData) {
+			t.Fatalf("expected ErrInvalidData, got %v", err)
+		}
+
+		if strings.Count(err.Error(), ormy.ErrInvalidData.Error()) != 1 {
+			t.Errorf("expected a single validation error, got %v", err)
+		}
+	})
+
+	t.Run("Many2ManyMixed", func(t *testing.T) {
+		err := DB.Create(&User{
+			Friends: []*User{
+				{Name: "valid_friend"},
+				nil,
+			},
+		}).Error
+
+		if !errors.Is(err, ormy.ErrInvalidData) {
+			t.Fatalf("expected ErrInvalidData, got %v", err)
+		}
+
+		if strings.Count(err.Error(), ormy.ErrInvalidData.Error()) != 1 {
+			t.Errorf("expected a single validation error, got %v", err)
+		}
+	})
 }
 
 func TestCreateWithExistingTimestamp(t *testing.T) {

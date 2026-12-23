@@ -1,6 +1,7 @@
 package callbacks
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 
@@ -218,7 +219,7 @@ func saveHasMany(db *ormy.DB, rel *schema.Relationship, selectColumns map[string
 		})
 	})
 
-	if elems.Len() > 0 {
+	if elems.Len() > 0 && db.Error == nil {
 		_ = saveAssociations(db, rel, elems, selectColumns, restricted, foreignKeyColumns(rel))
 	}
 }
@@ -238,7 +239,7 @@ func saveMany2Many(db *ormy.DB, rel *schema.Relationship, selectColumns map[stri
 			}
 		})
 	})
-	if len(elems) == 0 {
+	if len(elems) == 0 || db.Error != nil {
 		return
 	}
 
@@ -314,7 +315,14 @@ func eachRelated(db *ormy.DB, rel *schema.Relationship, obj reflect.Value, fc fu
 	}
 	related := reflect.Indirect(rel.Field.ReflectValueOf(db.Statement.Context, obj))
 	for i := 0; i < related.Len(); i++ {
-		fc(related.Index(i))
+		elem := related.Index(i)
+
+		if !reflect.Indirect(elem).IsValid() {
+			db.AddError(fmt.Errorf("association %s #%d is invalid: %w", rel.Name, i, ormy.ErrInvalidData))
+			return
+		}
+
+		fc(elem)
 	}
 }
 

@@ -725,6 +725,12 @@ type PanicItem struct {
 	PanicOwnerID uint
 }
 
+const panicItemMessage = "panic in PanicItem.BeforeCreate"
+
+func (*PanicItem) BeforeCreate(*ormy.DB) error {
+	panic(panicItemMessage)
+}
+
 func TestPanicInAssociationSaveRollsBackDefaultTransaction(t *testing.T) {
 	DB.Migrator().DropTable(&PanicItem{}, &PanicOwner{})
 	if err := DB.AutoMigrate(&PanicOwner{}, &PanicItem{}); err != nil {
@@ -739,12 +745,12 @@ func TestPanicInAssociationSaveRollsBackDefaultTransaction(t *testing.T) {
 
 	func() {
 		defer func() {
-			if r := recover(); r == nil {
-				t.Errorf("expected the panic to propagate to the caller")
+			if r := recover(); r != panicItemMessage {
+				t.Errorf("expected panic %q, got %v", panicItemMessage, r)
 			}
 		}()
-		// a nil element panics after the parent row has been inserted
-		DB.Create(&PanicOwner{Name: "owner", Items: []*PanicItem{nil}})
+		// The child hook panics after the parent row has been inserted.
+		DB.Create(&PanicOwner{Name: "owner", Items: []*PanicItem{{}}})
 	}()
 
 	if got := sqlDB.Stats().InUse; got != inUse {
