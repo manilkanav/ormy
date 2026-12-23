@@ -112,7 +112,46 @@ func ToStringKey(values ...interface{}) string {
 		}
 	}
 
-	return strings.Join(results, "_")
+	if len(results) < 2 {
+		return strings.Join(results, "_")
+	}
+
+	return joinCompositeKey(results)
+}
+
+// joinCompositeKey escapes backslashes and underscores to preserve
+// component boundaries when joining composite keys.
+func joinCompositeKey(values []string) string {
+	// Preallocate space for components, separators and escape characters.
+	size := len(values) - 1
+
+	for _, value := range values {
+		size += len(value)
+
+		for j := 0; j < len(value); j++ {
+			if value[j] == '\\' || value[j] == '_' {
+				size++
+			}
+		}
+	}
+
+	var builder strings.Builder
+	builder.Grow(size)
+
+	for i, value := range values {
+		if i > 0 {
+			builder.WriteByte('_')
+		}
+
+		for j := 0; j < len(value); j++ {
+			if value[j] == '\\' || value[j] == '_' {
+				builder.WriteByte('\\')
+			}
+			builder.WriteByte(value[j])
+		}
+	}
+
+	return builder.String()
 }
 
 func Contains(elems []string, elem string) bool {

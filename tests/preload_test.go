@@ -628,3 +628,70 @@ func TestEmbedPreload(t *testing.T) {
 		})
 	}
 }
+
+func TestPreloadCompositeKeyCollision(t *testing.T) {
+	type CompositeItem struct {
+		ID     uint
+		OwnerA string `gorm:"size:32"`
+		OwnerB string `gorm:"size:32"`
+	}
+
+	type CompositeOwner struct {
+		A     string          `gorm:"primaryKey;size:32"`
+		B     string          `gorm:"primaryKey;size:32"`
+		Items []CompositeItem `gorm:"foreignKey:OwnerA,OwnerB;references:A,B"`
+	}
+
+	m := DB.Migrator()
+
+	dropTables := func() {
+		t.Helper()
+
+		for _, model := range []any{&CompositeItem{}, &CompositeOwner{}} {
+			if err := m.DropTable(model); err != nil {
+				t.Fatalf("drop %T: %v", model, err)
+			}
+		}
+	}
+
+	dropTables()
+	t.Cleanup(dropTables)
+
+	if err := DB.AutoMigrate(&CompositeOwner{}, &CompositeItem{}); err != nil {
+		t.Fatalf("auto migrate: %v", err)
+	}
+
+	owners := []CompositeOwner{
+		{A: "a_b", B: "c", Items: []CompositeItem{{}}},
+		{A: "a", B: "b_c", Items: []CompositeItem{{}}},
+	}
+
+	if err := DB.Create(&owners).Error; err != nil {
+		t.Fatalf("create owners: %v", err)
+	}
+
+	var results []CompositeOwner
+
+	if err := DB.Preload("Items").Find(&results).Error; err != nil {
+		t.Fatalf("preload items: %v", err)
+	}
+
+	if len(results) != 2 {
+		t.Fatalf("expected 2 owners, got %d", len(results))
+	}
+
+	for _, owner := range results {
+		if len(owner.Items) != 1 {
+			t.Errorf("owner (%q, %q): expected 1 item, got %d",
+				owner.A, owner.B, len(owner.Items))
+			continue
+		}
+
+		item := owner.Items[0]
+
+		if item.OwnerA != owner.A || item.OwnerB != owner.B {
+			t.Errorf("owner (%q, %q) received item belonging to (%q, %q)",
+				owner.A, owner.B, item.OwnerA, item.OwnerB)
+		}
+	}
+}

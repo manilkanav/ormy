@@ -55,11 +55,105 @@ func TestToStringKey(t *testing.T) {
 		{[]interface{}{[]interface{}{1, 2, 3}}, "[1 2 3]"},
 		{[]interface{}{[]interface{}{"1", "2", "3"}}, "[1 2 3]"},
 		{[]interface{}{[]interface{}{"1", nil, "3"}}, "[1 <nil> 3]"},
+		{[]interface{}{"a_b"}, "a_b"},
+		{[]interface{}{`a\b`}, `a\b`},
 	}
 	for _, c := range cases {
 		if key := ToStringKey(c.values...); key != c.key {
 			t.Errorf("%v: expected %v, got %v", c.values, c.key, key)
 		}
+	}
+}
+
+func TestToStringKeyCompositeCollision(t *testing.T) {
+	cases := []struct {
+		name   string
+		first  []any
+		second []any
+	}{
+		{
+			name:   "Underscore",
+			first:  []any{"a_b", "c"},
+			second: []any{"a", "b_c"},
+		},
+		{
+			name:   "Backslash",
+			first:  []any{`a_b\`, "c"},
+			second: []any{`a\`, "b_c"},
+		},
+		{
+			name:   "EmptyComponent",
+			first:  []any{"_", ""},
+			second: []any{"", "_"},
+		},
+		{
+			name:   "MultipleComponents",
+			first:  []any{"a_b", "c", "d"},
+			second: []any{"a", "b_c", "d"},
+		},
+		{
+			name:   "Unicode",
+			first:  []any{"é_a", "b"},
+			second: []any{"é", "a_b"},
+		},
+		{
+			name:   "ByteSlice",
+			first:  []any{[]byte("a_b"), []byte("c")},
+			second: []any{[]byte("a"), []byte("b_c")},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			key1 := ToStringKey(tc.first...)
+			key2 := ToStringKey(tc.second...)
+
+			if key1 == key2 {
+				t.Fatalf("distinct composite keys produced the same key %q", key1)
+			}
+		})
+	}
+}
+
+func BenchmarkToStringKeyComposite(b *testing.B) {
+	cases := []struct {
+		name   string
+		values []any
+	}{
+		{
+			name:   "SingleKey",
+			values: []any{"abc"},
+		},
+		{
+			name:   "NumericComposite",
+			values: []any{uint(123), uint(456)},
+		},
+		{
+			name:   "PlainComposite",
+			values: []any{"abc", "def"},
+		},
+		{
+			name:   "Underscore",
+			values: []any{"a_b", "c"},
+		},
+		{
+			name:   "Backslash",
+			values: []any{`a\b`, "c"},
+		},
+		{
+			name:   "Mixed",
+			values: []any{`a_b\`, "c_d"},
+		},
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+
+			for b.Loop() {
+				ToStringKey(tc.values...)
+			}
+		})
 	}
 }
 
